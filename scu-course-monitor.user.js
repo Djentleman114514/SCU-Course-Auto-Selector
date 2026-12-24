@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SCU Course Monitor - Basic Flow
 // @namespace    scu-course-monitor
-// @version      1.1.0
+// @version      1.1.1
 // @description  四川大学自由选课页面基础选课流程（可选课序号限制）
 // @match        https://*.scu.edu.cn/*
 // @grant        none
@@ -198,21 +198,54 @@ const SCU_COURSE_MONITOR_CONFIG = {
     return targets;
   };
 
-  const requestContainsCourseNumber = (settings, courseNumber) => {
-    const parts = [String(settings?.url || "")];
-    const data = settings?.data;
-    if (typeof data === "string") {
-      parts.push(data);
-    } else if (data && typeof data.entries === "function") {
-      try {
-        parts.push([...data.entries()].map(([key, value]) => `${key}=${value}`).join("&"));
-      } catch (_) {}
-    } else if (data && typeof data === "object") {
-      try { parts.push(JSON.stringify(data)); } catch (_) {}
+  // 保留重复参数，避免只取第一个值而误认含多个目标的请求。
+  const readRequest = (settings, doc) => {
+    try {
+      if (!settings?.url) return null;
+      const url = new URL(settings.url, doc.baseURI);
+      if (url.origin !== new URL(doc.baseURI).origin) return null;
+      let data = settings.data;
+      if (typeof data === "string") {
+        const body = data.trimStart();
+        data = body.startsWith("[") || body.startsWith("{") ? JSON.parse(body) : new URLSearchParams(body);
+      }
+      if (Array.isArray(data)) {
+        if (data.length !== 1) return null;
+        data = data[0];
+      }
+      const entries = [...url.searchParams];
+      if (data) entries.push(...(typeof data.entries === "function" ? data.entries() : Object.entries(data)));
+      const values = key => entries.filter(([name]) => name === key).map(([, value]) => value);
+      return { path: url.pathname, values };
+    } catch (_) {
+      return null;
     }
-    const requestText = parts.join(" ");
-    return requestText.includes(courseNumber) || requestText.includes(encodeURIComponent(courseNumber));
   };
+
+  const matchesId = (value, expected) =>
+    (typeof value === "string" || typeof value === "number") && String(value) === expected;
+
+  const matchesSubmission = (request, candidate) => {
+    const ids = request.values("kcId");
+    const numbers = request.values("kch");
+    const sections = request.values("kxh");
+    if (ids.length) {
+      if (ids.length !== 1 || numbers.length || sections.length) return false;
+      try {
+        const item = typeof ids[0] === "string" ? JSON.parse(ids[0]) : ids[0];
+        return matchesId(item?.kch, candidate.kch) && matchesId(item?.kxh, candidate.kxh);
+      } catch (_) { return false; }
+    }
+    return numbers.length === 1 && sections.length === 1 &&
+      matchesId(numbers[0], candidate.kch) && matchesId(sections[0], candidate.kxh);
+  };
+
+  const readPayload = data => {
+    if (typeof data !== "string") return data;
+    try { return JSON.parse(data); } catch (_) { return null; }
+  };
+
+  let queryPath = null;
 
   const waitForQueryResponse = (context, course) => new Promise((resolve, reject) => {
     if (state.activeQuery) {
@@ -236,7 +269,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
       if (startTimer) clearTimeout(startTimer);
       if (responseTimer) clearTimeout(responseTimer);
       for (const { eventTarget } of ajaxTargets) eventTarget.off(namespace);
-      if (state.activeQuery?.xhr === request?.xhr) state.activeQuery = null;
+      state.activeQuery = null;
     };
     const finish = (error, value) => {
       if (settled) return;
@@ -253,12 +286,28 @@ const SCU_COURSE_MONITOR_CONFIG = {
       return `查询请求失败（HTTP ${status || "未知"}）。`;
     };
 
-    for (const { eventTarget } of ajaxTargets) {
+    state.activeQuery = {
+      target: formatTarget(course),
+      cancel() {
+        finish(createQueryError("本次查询已取消。"));
+        try { request?.xhr.abort?.(); } catch (_) {}
+      }
+    };
+    for (const { eventTarget, doc } of ajaxTargets) {
       eventTarget.on(`ajaxSend${namespace}`, (_event, xhr, settings) => {
-        if (request || String(settings?.url || "").includes(SUBMIT_URL_KEY) ||
-            !requestContainsCourseNumber(settings, course.kch)) return;
-        request = { xhr, settings };
-        state.activeQuery = { xhr, target: formatTarget(course) };
+        const parsed = readRequest(settings, doc);
+        if (!parsed || parsed.path.endsWith(SUBMIT_URL_KEY) || (queryPath && parsed.path !== queryPath)) return;
+        const numbers = parsed.values("kch");
+        if (numbers.length !== 1 || !matchesId(numbers[0], course.kch)) return;
+        if (request) {
+          if (request.xhr !== xhr) finish(createQueryError("同时捕获到多个匹配的查询，无法确认结果。"));
+          return;
+        }
+        request = {
+          xhr, settings, path: parsed.path, success: false,
+          previous: new Set(context.tbody.querySelectorAll('input[name="kcId"]'))
+        };
+        state.activeQuery.xhr = xhr;
         if (startTimer) clearTimeout(startTimer);
         responseTimer = setTimeout(() => {
           const timedOutXhr = request?.xhr;
@@ -269,6 +318,21 @@ const SCU_COURSE_MONITOR_CONFIG = {
         }, CONFIG.queryResponseTimeout);
       });
 
+      eventTarget.on(`ajaxError${namespace}`, (_event, xhr) => {
+        if (request?.xhr !== xhr) return;
+        finish(createQueryError(xhr.status === 200 ? "课程查询响应解析失败。" :
+          describeHttpFailure(xhr.status), xhr.status));
+      });
+      eventTarget.on(`ajaxSuccess${namespace}`, (_event, xhr, _settings, data) => {
+        if (request?.xhr !== xhr) return;
+        const payload = readPayload(data);
+        if (payload?.success === false || payload?.error || payload?.result === false ||
+            (typeof payload?.result === "string" && /^(error|fail|failed|false)$/i.test(payload.result))) {
+          finish(createQueryError("页面返回查询失败。"));
+          return;
+        }
+        request.success = true;
+      });
       eventTarget.on(`ajaxComplete${namespace}`, (_event, xhr) => {
         if (!request || xhr !== request.xhr) return;
         const status = Number(xhr.status) || 0;
@@ -277,10 +341,12 @@ const SCU_COURSE_MONITOR_CONFIG = {
         if (/\/login(?:[/?#]|$)|authserver/i.test(responseUrl) ||
             /<title[^>]*>[^<]*(?:登录|login)/i.test(responseText)) {
           finish(createQueryError("查询响应跳转到了登录页面，登录状态可能已经失效。", status));
-        } else if (status < 200 || status >= 400) {
+        } else if (status < 200 || status >= 300) {
           finish(createQueryError(describeHttpFailure(status), status));
+        } else if (!request.success) {
+          finish(createQueryError("未能确认查询成功。"));
         } else {
-          finish(null, { status, url: responseUrl });
+          finish(null, request);
         }
       });
     }
@@ -306,7 +372,6 @@ const SCU_COURSE_MONITOR_CONFIG = {
       return {
         row,
         checkbox,
-        id: checkbox.id,
         kch: String(data.kch),
         kxh: String(data.kxh),
         name: data.kcm || "未命名课程",
@@ -324,10 +389,11 @@ const SCU_COURSE_MONITOR_CONFIG = {
   };
 
   const uncheckPending = () => {
-    if (!state.pending) return;
-    const context = getContext();
-    const checkbox = context?.doc.getElementById(state.pending.checkboxId);
-    if (checkbox?.checked) {
+    if (!state.pending?.checkedByScript) return;
+    const { checkbox, row, kch, kxh } = state.pending.candidate;
+    const current = parseCourseRow(row);
+    if (checkbox.isConnected && checkbox.checked && current?.checkbox === checkbox &&
+        current.kch === kch && current.kxh === kxh) {
       checkbox.click();
       console.log(`↩️ 已取消勾选：${state.pending.target}`);
     }
@@ -343,66 +409,6 @@ const SCU_COURSE_MONITOR_CONFIG = {
     }, delay);
   };
 
-  const handleSubmitFailure = message => {
-    console.warn(`⚠️ 选课未成功：${message}`);
-    clearSubmitTimer();
-    uncheckPending();
-    state.pending = null;
-    state.submitInProgress = false;
-    state.manualPause = false;
-    scheduleNextRound(3000);
-  };
-
-  const installAjaxHooks = () => {
-    const jq = top.jQuery || top.$;
-    if (!jq) throw new Error("未找到页面 jQuery，无法确认提交结果。");
-    const eventTarget = jq(top.document);
-    eventTarget.off("ajaxSuccess.scuBasicCourseFlow");
-    eventTarget.off("ajaxError.scuBasicCourseFlow");
-
-    eventTarget.on("ajaxSuccess.scuBasicCourseFlow", (_event, _xhr, settings, data) => {
-      if (!String(settings?.url || "").includes(SUBMIT_URL_KEY) || !state.pending) return;
-      clearSubmitTimer();
-      let payload = data;
-      if (typeof payload === "string") {
-        try { payload = JSON.parse(payload); } catch (_) {}
-      }
-      const result = payload && typeof payload === "object" ? String(payload.result ?? "") : "";
-      const pending = state.pending;
-
-      if (result === "ok") {
-        const remainingCourses = courses.filter(course => !(
-          course.kch === pending.course.kch && (course.kxh || "") === (pending.course.kxh || "")
-        ));
-        courses = remainingCourses;
-        saveCourses(remainingCourses);
-        if (remainingCourses.length > 0) uncheckPending();
-        state.pending = null;
-        state.submitInProgress = false;
-        state.manualPause = false;
-        console.log(`✅ 选课成功：${pending.target} ${pending.name}`);
-        if (remainingCourses.length > 0) {
-          state.stopped = false;
-          console.log(`▶️ 将自动继续监控剩余课程：${remainingCourses.map(formatTarget).join("、")}`);
-          scheduleNextRound(CONFIG.roundWaitTime);
-        } else {
-          state.stopped = true;
-          alert(
-            `选课成功：\n${pending.target} ${pending.name}\n\n` +
-            "所有输入课程均已完成，已自动清空本次保存进度。"
-          );
-        }
-      } else {
-        handleSubmitFailure(result || "服务器未返回成功结果");
-      }
-    });
-
-    eventTarget.on("ajaxError.scuBasicCourseFlow", (_event, _xhr, settings) => {
-      if (!String(settings?.url || "").includes(SUBMIT_URL_KEY) || !state.pending) return;
-      handleSubmitFailure("网络请求失败");
-    });
-  };
-
   const captchaIsMissing = () => {
     const area = top.document.getElementById("yzm_area");
     const input = top.document.getElementById("submitCode");
@@ -410,104 +416,207 @@ const SCU_COURSE_MONITOR_CONFIG = {
     return required && !input?.value.trim();
   };
 
+  const selectionMatches = candidate => {
+    const context = getContext();
+    const { checkbox, row } = candidate;
+    if (!context || context.input.value !== candidate.kch || !checkbox.isConnected ||
+        !context.tbody.contains(row) || checkbox.disabled) return false;
+    const checked = context.doc.querySelectorAll('input[type="checkbox"][name="kcId"]:checked');
+    if (checked.length !== 1 || checked[0] !== checkbox) return false;
+    const current = parseCourseRow(row);
+    return current?.checkbox === checkbox && current.kch === candidate.kch &&
+      current.kxh === candidate.kxh && Number.isFinite(current.availableSeats) && current.availableSeats > 0;
+  };
+
+  const pauseSubmission = (message, phase = "unknown") => {
+    clearSubmitTimer();
+    state.pending.phase = phase;
+    state.manualPause = true;
+    state.submitInProgress = false;
+    const warning = phase === "unknown" ? "\n请先核对已选课程。确认未选中后才可调用 resumeCourseMonitor()。" : "";
+    alert(`${state.pending.target} 已暂停。\n${message}${warning}`);
+  };
+
+  const startSubmitTimer = pending => {
+    clearSubmitTimer();
+    state.submitTimer = setTimeout(() => {
+      if (state.pending === pending) pauseSubmission("提交超时，结果尚未确认。");
+    }, CONFIG.submitResponseTimeout);
+  };
+
+  const finishSubmission = (pending, data) => {
+    const payload = readPayload(data);
+    const result = payload?.result;
+    // 只有明确的余量不足才可重试。身份、冲突、限流和未知响应均交给用户核实。
+    const full = ["课余量不足", "余量不足", "选课人数已满"].includes(result);
+    if (result === "ok" && (payload.success === false || payload.error)) {
+      pauseSubmission("服务器返回的提交状态互相矛盾。");
+      return;
+    }
+    if (result !== "ok" && !full) {
+      pauseSubmission(typeof result === "string" && result ? result : "无法确认提交结果。");
+      return;
+    }
+    clearSubmitTimer();
+    if (!full) {
+      courses = courses.filter(course => course !== pending.course);
+      saveCourses(courses);
+      console.log(`✅ 选课成功：${pending.target} ${pending.name}`);
+    }
+    if (courses.length) uncheckPending();
+    state.pending = null;
+    state.submitInProgress = false;
+    state.manualPause = false;
+    if (courses.length) {
+      scheduleNextRound(full ? 3000 : CONFIG.roundWaitTime);
+    } else {
+      state.stopped = true;
+      alert(`选课成功：\n${pending.target} ${pending.name}\n\n所有输入课程均已完成，已自动清空本次保存进度。`);
+    }
+  };
+
+  const submitNamespace = ".scuBasicCourseFlow";
+  let submitTargets = [];
+  const removeAjaxHooks = () => {
+    for (const { eventTarget } of submitTargets) eventTarget.off(submitNamespace);
+    submitTargets = [];
+  };
+
+  const installAjaxHooks = () => {
+    removeAjaxHooks();
+    submitTargets = getAjaxEventTargets(getContext() || {});
+    if (!submitTargets.length) throw new Error("未找到页面 jQuery，无法确认提交结果。");
+
+    const ownsResponse = xhr => {
+      const pending = state.pending;
+      return !state.stopped && pending?.revision === state.revision &&
+        pending.phase === "sent" && pending.xhr === xhr;
+    };
+
+    for (const { eventTarget, doc } of submitTargets) {
+      eventTarget.on(`ajaxSend${submitNamespace}`, (_event, xhr, settings) => {
+        const pending = state.pending;
+        if (state.stopped || pending?.revision !== state.revision || pending.phase === "unknown") return;
+        const request = readRequest(settings, doc);
+        if (!request?.path.endsWith(SUBMIT_URL_KEY) || pending.xhr === xhr) return;
+        if (!["sending", "manual"].includes(pending.phase) ||
+            !matchesSubmission(request, pending.candidate) || !selectionMatches(pending.candidate)) {
+          pauseSubmission("捕获到无法与当前班次唯一对应的提交请求。");
+          return;
+        }
+        pending.xhr = xhr;
+        pending.phase = "sent";
+        state.submitInProgress = true;
+        startSubmitTimer(pending);
+      });
+      eventTarget.on(`ajaxSuccess${submitNamespace}`, (_event, xhr, _settings, data) => {
+        if (!ownsResponse(xhr)) return;
+        if (!(xhr.status >= 200 && xhr.status < 300)) {
+          pauseSubmission("提交返回异常状态。");
+          return;
+        }
+        finishSubmission(state.pending, data);
+      });
+      eventTarget.on(`ajaxError${submitNamespace}`, (_event, xhr) => {
+        if (ownsResponse(xhr)) pauseSubmission(`提交请求异常（HTTP ${xhr.status || "未知"}）。`);
+      });
+    }
+  };
+
   async function selectAndSubmit(candidate, course, revision) {
     if (state.stopped || state.submitInProgress || state.manualPause || revision !== state.revision) return;
     const context = getContext();
     if (!context) throw new Error("提交前未找到课程列表。");
-
     const checked = [...context.doc.querySelectorAll('input[type="checkbox"][name="kcId"]:checked')];
     if (checked.some(checkbox => checkbox !== candidate.checkbox)) {
       state.manualPause = true;
       alert("检测到页面上已有其他课程被勾选。为避免误提交，脚本已暂停。");
       return;
     }
-    if (candidate.checkbox.disabled) {
-      console.warn(`${candidate.kch}_${candidate.kxh} 当前不可勾选。`);
-      return;
-    }
-    if (!candidate.checkbox.checked) candidate.checkbox.click();
+    // iframe 可能在两轮间重新加载，勾选前重新绑定当前文档。
+    installAjaxHooks();
+    const pending = {
+      candidate, course, revision, xhr: null, phase: "preparing",
+      target: `${candidate.kch}_${candidate.kxh}`, name: candidate.name,
+      checkedByScript: !candidate.checkbox.checked
+    };
+    state.pending = pending;
+    const preparing = () => !state.stopped && revision === state.revision &&
+      state.pending === pending && pending.phase === "preparing";
+    if (pending.checkedByScript) candidate.checkbox.click();
     await sleep(250);
-    if (state.stopped || revision !== state.revision) {
-      if (candidate.checkbox.checked) candidate.checkbox.click();
+    if (!preparing()) return;
+    if (!selectionMatches(candidate)) {
+      pauseSubmission("自动勾选状态异常，未提交。", "blocked");
       return;
     }
-
-    const finalChecked = [...context.doc.querySelectorAll('input[type="checkbox"][name="kcId"]:checked')];
-    if (finalChecked.length !== 1 || finalChecked[0] !== candidate.checkbox) {
-      state.manualPause = true;
-      alert("自动勾选状态异常，脚本已暂停。");
-      return;
-    }
-
     candidate.row.style.backgroundColor = "yellow";
     candidate.row.scrollIntoView({ behavior: "smooth", block: "center" });
-    state.pending = {
-      checkboxId: candidate.id,
-      course,
-      target: `${candidate.kch}_${candidate.kxh}`,
-      name: candidate.name
-    };
-
+    if (!captchaIsMissing()) {
+      state.submitInProgress = true;
+      await sleep(CONFIG.beforeSubmitWaitTime);
+    }
+    if (!preparing()) return;
+    if (!selectionMatches(candidate)) {
+      pauseSubmission("提交前课程、余量或勾选状态发生变化，未提交。", "blocked");
+      return;
+    }
     if (captchaIsMissing()) {
-      state.manualPause = true;
-      alert(
-        `已勾选：${state.pending.target} ${state.pending.name}\n\n` +
-        "当前系统要求验证码。请填写后手动提交；提交结果仍会由脚本确认。"
-      );
+      pauseSubmission("请填写验证码后手动提交当前班次，脚本将核对提交结果。", "manual");
       return;
     }
-
     if (typeof top.tijiao !== "function") {
-      state.manualPause = true;
-      alert("未找到页面的提交函数 tijiao()，脚本已暂停。");
+      pauseSubmission("未找到页面的提交函数 tijiao()，未提交。", "blocked");
       return;
     }
 
-    state.submitInProgress = true;
-    await sleep(CONFIG.beforeSubmitWaitTime);
-    if (state.stopped || revision !== state.revision) {
-      state.submitInProgress = false;
-      return;
-    }
-    console.log(`🚀 提交：${state.pending.target} ${state.pending.name}`);
+    // 先启用超时保护，以覆盖同步响应和页面未真正发出请求两种情况。
+    pending.phase = "sending";
+    startSubmitTimer(pending);
     try {
       top.tijiao();
     } catch (error) {
-      handleSubmitFailure(`调用提交函数失败：${error.message || error}`);
-      return;
+      if (state.pending === pending) pauseSubmission(`调用提交函数失败：${error.message || error}`);
     }
-
-    clearSubmitTimer();
-    state.submitTimer = setTimeout(() => {
-      if (!state.pending) return;
-      state.submitInProgress = false;
-      state.manualPause = true;
-      alert(
-        `已发起提交：${state.pending.target}\n\n` +
-        "15 秒内未捕获到明确结果。请查看页面提示；确认后可调用 resumeCourseMonitor()。"
-      );
-    }, CONFIG.submitResponseTimeout);
   }
 
-  const queryAvailableCandidates = async course => {
+  const queryAvailableCandidates = async (course, revision) => {
     const context = getContext();
     if (!context) throw new Error("找不到课程号输入框、查询按钮或课程列表。");
     console.log(`🔎 查询 ${formatTarget(course)}…`);
     setInputValue(context.input, course.kch);
     const queryStartedAt = Date.now();
-    await waitForQueryResponse(context, course);
+    const request = await waitForQueryResponse(context, course);
     await sleep(0);
     const minimumWaitRemaining = CONFIG.queryMinInterval - (Date.now() - queryStartedAt);
     if (minimumWaitRemaining > 0) await sleep(minimumWaitRemaining);
 
-    const refreshedContext = getContext();
-    if (!refreshedContext) throw new Error("查询后未找到课程列表。");
-    const candidates = [...refreshedContext.tbody.querySelectorAll("tr")]
-      .map(parseCourseRow)
-      .filter(candidate => candidate?.kch === course.kch && candidate.availableSeats > 0 &&
-        (!course.kxh || candidate.kxh === course.kxh));
-    console.log(`${formatTarget(course)}：有余量班次 ${candidates.length} 个。`);
-    return candidates;
+    // 页面可能在 ajaxComplete 后才替换表格。旧节点即使课程号相同也不能用于提交。
+    const deadline = Date.now() + CONFIG.queryStartTimeout;
+    while (!state.stopped && revision === state.revision) {
+      const current = getContext();
+      if (current?.doc !== context.doc || current.input.value !== course.kch) {
+        throw new Error("查询期间页面或课程号发生变化。");
+      }
+      const boxes = [...current.tbody.querySelectorAll('input[name="kcId"]')];
+      if (!boxes.length) return [];
+      if (!boxes.some(box => request.previous.has(box))) {
+        const sections = [...current.tbody.querySelectorAll("tr")].map(parseCourseRow).filter(Boolean);
+        if (sections.length !== boxes.length || sections.some(item =>
+          item.kch !== course.kch || !Number.isFinite(item.availableSeats))) {
+          throw new Error("无法确认表格中的课程号或余量。");
+        }
+        // 首次由查询按钮、精确参数及刷新后的课程行确认路径，后续只接受该路径。
+        queryPath = request.path;
+        const candidates = sections.filter(item => item.availableSeats > 0 &&
+          (!course.kxh || item.kxh === course.kxh));
+        console.log(`${formatTarget(course)}：有余量班次 ${candidates.length} 个。`);
+        return candidates;
+      }
+      if (Date.now() >= deadline) throw new Error("未能确认课程表已刷新。");
+      await sleep(100);
+    }
+    return [];
   };
 
   async function runRound() {
@@ -521,16 +630,18 @@ const SCU_COURSE_MONITOR_CONFIG = {
       console.log(`\n========== 第 ${state.roundNumber} 轮基础监控 ==========`);
       for (const course of courses) {
         if (state.stopped || state.manualPause || revision !== state.revision) return;
-        const candidates = await queryAvailableCandidates(course);
+        const candidates = await queryAvailableCandidates(course, revision);
         if (state.stopped || revision !== state.revision) return;
-        if (candidates.length > 0) {
-          await selectAndSubmit(candidates[0], course, revision);
+        const candidate = candidates.find(item => !item.checkbox.disabled);
+        if (candidate) {
+          await selectAndSubmit(candidate, course, revision);
           return;
         }
       }
       console.log("本轮未发现目标课程余量。\n");
     } catch (error) {
       if (!state.stopped && revision === state.revision) {
+        state.submitInProgress = false;
         state.manualPause = true;
         console.error("查询流程已暂停：", error);
         alert(
@@ -548,21 +659,33 @@ const SCU_COURSE_MONITOR_CONFIG = {
 
   const stopMonitor = () => {
     state.stopped = true;
+    state.revision += 1;
     if (state.timer) clearTimeout(state.timer);
-    const activeXhr = state.activeQuery?.xhr;
-    state.activeQuery = null;
-    try { activeXhr?.abort?.(); } catch (_) {}
+    state.timer = null;
+    state.activeQuery?.cancel();
     clearSubmitTimer();
-    const jq = top.jQuery || top.$;
-    if (jq) {
-      jq(top.document).off("ajaxSuccess.scuBasicCourseFlow");
-      jq(top.document).off("ajaxError.scuBasicCourseFlow");
+    removeAjaxHooks();
+    if (["sending", "sent"].includes(state.pending?.phase)) {
+      state.pending.phase = "unknown";
+      state.manualPause = true;
     }
+    state.submitInProgress = false;
     console.log("🛑 已停止基础选课流程。");
   };
 
   const resumeMonitor = () => {
-    if (state.pending) uncheckPending();
+    if (state.submitInProgress || (!state.manualPause && !state.stopped) || !courses.length) return;
+    if (["unknown", "manual"].includes(state.pending?.phase) && !window.confirm(
+      `请先核对已选课程。确认 ${state.pending.target} 尚未选中且没有提交在途，才可继续重试。\n已选中或结果不明时请取消。`
+    )) return;
+    try {
+      installAjaxHooks();
+    } catch (error) {
+      alert(`无法恢复选课流程：${error.message}`);
+      return;
+    }
+    state.revision += 1;
+    uncheckPending();
     clearSubmitTimer();
     state.pending = null;
     state.submitInProgress = false;
@@ -591,22 +714,14 @@ const SCU_COURSE_MONITOR_CONFIG = {
       : "";
     if (!window.confirm(`是否停止当前监控并重新输入课程？${pendingWarning}`)) return;
 
-    const wasStopped = state.stopped;
-    state.revision += 1;
-    state.stopped = true;
-    if (state.timer) clearTimeout(state.timer);
-    state.timer = null;
-
     const nextCourses = collectCourses();
     if (nextCourses.length === 0) {
-      state.stopped = wasStopped;
-      if (!state.stopped && !state.submitInProgress && !state.manualPause) scheduleNextRound(0);
       alert("未输入新课程，已保留原待选课程。");
       return;
     }
 
-    if (state.pending) uncheckPending();
-    clearSubmitTimer();
+    stopMonitor();
+    uncheckPending();
     state.pending = null;
     state.submitInProgress = false;
     state.manualPause = false;
