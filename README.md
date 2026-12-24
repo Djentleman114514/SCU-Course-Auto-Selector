@@ -2,9 +2,9 @@
 
 用于四川大学自由选课页面的本地浏览器扩展。支持 Chrome 和 Edge 桌面版。由本人在学校网站登录，配置好计划并点击「开始监控」后，助手会按顺序查询、勾选并自动提交符合条件的班次。使用前请了解学校选课规定，以教务系统中的结果为准。
 
-## 安装扩展（v2.0）
+## 安装扩展
 
-1. [下载 Chrome / Edge 扩展安装包（ZIP）](https://github.com/Djentleman114514/SCU-Course-Auto-Selector/raw/refs/heads/main/downloads/SCU-Course-Assistant.zip)，解压到固定位置。
+1. [下载 Chrome / Edge 最新版安装包（ZIP）](https://github.com/Djentleman114514/SCU-Course-Auto-Selector/releases/latest/download/SCU-Course-Assistant.zip)，解压到固定位置。也可下载 [v2.0.0 备用包](downloads/SCU-Course-Assistant.zip)。
 2. 在 Chrome 地址栏打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`。
 3. 开启「开发者模式」，点击「加载已解压的扩展程序」或「加载解压缩的扩展」。
 4. 选择直接包含 `manifest.json` 的 **SCU-Course-Assistant 文件夹**。安装后请保留该文件夹。
@@ -33,7 +33,7 @@
 
 ## 开发与验证
 
-修改 `scu-course-monitor.user.js` 中的共享核心或 `extension-src/` 后，在仓库根目录使用 Node.js 20+ 构建。安装时加载生成的 `dist/SCU-Course-Assistant/`，不要加载源码目录。发布新版本时，将生成的文件夹压缩为 ZIP 并更新 `downloads/SCU-Course-Assistant.zip`。
+修改 `scu-course-monitor.user.js` 中的共享核心或 `extension-src/` 后，在仓库根目录使用 Node.js 20+ 构建。安装时加载生成的 `dist/SCU-Course-Assistant/`。如需在本地生成 ZIP，可再运行 `python3 scripts/package.py`，只需 Python 3 标准库。
 
 ```sh
 node scripts/build.cjs
@@ -41,6 +41,27 @@ node --test tests/*.test.cjs
 ```
 
 构建和单元测试均无外部依赖。可选的浏览器回归测试需另外安装 Playwright、桌面版 Chrome 和 Edge。构建后运行 `node tests/extension.browser.cjs`，在临时浏览器配置中加载扩展，用拦截请求生成的模拟教务页面验证交互，不登录学校系统。
+
+## 自动构建与发布
+
+[GitHub Actions 工作流](.github/workflows/extension.yml) 使用仓库内置的 `GITHUB_TOKEN`。只有发布任务申请 `contents: write`。首次使用请确认仓库允许运行 GitHub 官方 Actions。
+
+| 触发方式 | 结果 |
+| --- | --- |
+| 向 `main` 推送、向 `main` 提交 PR，或在 Actions 中点击 Run workflow | 运行 Node.js 离线测试、构建并检查脚本、生成 ZIP。测试包在本次运行的 Artifacts 中保留 14 天 |
+| 推送与扩展版本匹配的标签，如 `v2.0.0` | 完成同样的检查后，从本次构建取出 ZIP，自动创建 GitHub Release，附上安装说明和更新记录 |
+
+**首次发布**　将工作流、打包脚本和扩展源码提交到本地 `main`，确认 [manifest.json](extension-src/manifest.json) 中的 `version` 为 `2.0.0`。在仓库根目录运行以下命令。推送标签会触发正式发布，无需再手动创建 Release。
+
+```sh
+git push origin main
+git tag -a v2.0.0 main -m "川大选课助手 v2.0.0"
+git push origin refs/tags/v2.0.0
+```
+
+**后续更新**　先修改扩展版本号并更新 [CHANGELOG.md](CHANGELOG.md)，提交到 `main` 后用新版本号重复以上步骤。标签须为 `v` 加上扩展版本号。构建失败或版本不一致时不会创建 Release。若标签已发布，请递增版本号，保留旧版本。
+
+在 [Actions](https://github.com/Djentleman114514/SCU-Course-Auto-Selector/actions/workflows/extension.yml) 查看执行日志，在 [Releases](https://github.com/Djentleman114514/SCU-Course-Auto-Selector/releases) 查看发布结果。对外分享本页顶部的最新版下载链接即可，后续无需手动更新仓库里的备用包。用户升级时仍需替换本地文件并重新加载扩展。
 
 ## 原用户脚本（v1.2 系列）
 

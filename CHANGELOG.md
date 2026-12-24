@@ -10,6 +10,11 @@
 
 ## 2026-12-24
 
+### 扩展自动构建与发布
+
+- GitHub Actions 在主分支推送、拉取请求或手动运行时生成测试包。推送匹配扩展版本的标签后，自动创建 Release 并上传同一份 ZIP。
+- 新增打包脚本，核对版本与文件清单。86 项离线测试通过，已在本地验证打包及错误标签拦截。各次构建结果见 [GitHub Actions](https://github.com/Djentleman114514/SCU-Course-Auto-Selector/actions/workflows/extension.yml)。
+
 ### 扩展 v2.0.0 · Chrome / Edge 本地版（仅离线验证）
 
 - 新增可收起的侧边栏，支持从课程表加入待选、单门添加、批量导入、排序、暂停、停止、处理记录和运行日志。可直接加载解压后的文件夹。

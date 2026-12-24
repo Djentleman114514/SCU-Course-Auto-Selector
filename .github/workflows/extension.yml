@@ -1,0 +1,64 @@
+name: Build and release extension
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: 运行离线测试并构建扩展
+        run: |
+          node --test tests/*.test.cjs
+          node scripts/build.cjs
+          node --check dist/SCU-Course-Assistant/assistant.js
+      - name: 校验版本并生成安装包
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 scripts/package.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/package.py
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/SCU-Course-Assistant.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: SCU-Course-Assistant.zip
+          skip-decompress: true
+      - name: 创建 GitHub Release 并附上安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" SCU-Course-Assistant.zip \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "川大选课助手 $GITHUB_REF_NAME" --generate-notes \
+            --notes "请下载下方 Assets 中的 **SCU-Course-Assistant.zip**，解压后在 Chrome 或 Edge 扩展管理页开启开发者模式，加载包含 manifest.json 的文件夹。[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md)"
