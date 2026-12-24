@@ -7,15 +7,15 @@ const A = "111111111", B = "222222222";
 const submitURL = "/student/courseSelect/selectCourse/checkInputCodeAndSubmit";
 
 function section(kch, kxh = "01", bkskyl = 1, disabled = false) {
-  return { kch, kxh, bkskyl, disabled };
+  return { kch, kxh, bkskyl, disabled, skxq: kch === A ? 1 : 2, skjc: 1, cxjc: 2, zcsm: "1-16周" };
 }
 
 function setup({
   targets = [A, ""], list = k => [section(k)], captcha = false,
   queryMode = "normal", queryRequest = k => ({ url: "/query", data: "kch=" + k }),
-  renderDelay = 0, submitInFrame = false
+  renderDelay = 0, submitInFrame = false, availableOnly = true, store = new Map()
 } = {}) {
-  const timers = new Map(), store = new Map(), events = new Set();
+  const timers = new Map(), events = new Set();
   const queries = [], submissions = [], alerts = [];
   let time = 0, sequence = 0, rows = [];
 
@@ -60,7 +60,10 @@ function setup({
   }
 
   const input = { value: "", focus() {}, dispatchEvent() {} };
-  const filter = { name: "available", innerText: "有课余量的课程", checked: true };
+  const filter = {
+    name: "available", innerText: "有课余量的课程", checked: availableOnly,
+    click() { this.checked = !this.checked; }
+  };
   const boxes = () => rows.map(row => row.box);
   const checked = () => boxes().filter(b => b.checked);
   function render(data) {
@@ -157,7 +160,7 @@ function setup({
   win.window = win.top = win;
   vm.runInNewContext(source, win, { filename: "scu-course-monitor.user.js" });
   return {
-    win, queries, submissions, alerts, advance, respond, send, render, boxes, input,
+    win, queries, submissions, alerts, advance, respond, send, render, boxes, input, filter, store,
     showCaptcha() { captcha = true; },
     status: () => win.courseMonitorStatus(),
     saved: () => JSON.parse([...store.values()][0] || "{}").courses || []

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         SCU Course Monitor - Basic Flow
 // @namespace    scu-course-monitor
-// @version      1.1.1
-// @description  四川大学自由选课页面基础选课流程（可选课序号限制）
+// @version      1.2.0
+// @description  四川大学自由选课监控，按课序号选择班次，选中后排除同课及冲突班次
 // @match        https://*.scu.edu.cn/*
 // @grant        none
 // ==/UserScript==
@@ -15,7 +15,7 @@
 //
 // 成功选到一门课后，脚本会自动保存剩余课程。回到自由选课页面重新运行脚本，
 // 即可继续监控，无需重新输入。
-// 本分支不做课程时间分组；每个课程号都被视为独立目标。
+// 同一课程号的多个课序号互为备选。选中后只排除与实际选中班次冲突的时段。
 // ============================================================================
 const SCU_COURSE_MONITOR_CONFIG = {
   queryMinInterval: 1800,
@@ -56,7 +56,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
         continue;
       }
       const sequenceInput = window.prompt(
-        `课程号 ${kch} 的课序号（可选，例如 01）。\n若任意班次均可，直接留空或点击取消。`
+        `课程号 ${kch} 的课序号（可选，例如 01）。\n留空或取消表示接受任意班次。\n可重复输入同一课程号添加其他备选班次，选中一个后其余班次退出队列。`
       );
       const kxh = sequenceInput === null ? "" : sequenceInput.trim();
       if (kxh && !/^\d+$/.test(kxh)) {
@@ -79,13 +79,16 @@ const SCU_COURSE_MONITOR_CONFIG = {
     .map(value => ({ kch: String(value?.kch || "").trim(), kxh: String(value?.kxh || "").trim() }))
     .filter(value => /^\d+$/.test(value.kch) && (!value.kxh || /^\d+$/.test(value.kxh)))
     .map(value => value.kxh ? value : { kch: value.kch }) : [];
-  const loadSavedCourses = () => {
+  const loadProgress = () => {
     try {
       const raw = top.sessionStorage.getItem(STORAGE_KEY);
       const parsed = raw && JSON.parse(raw);
-      return normalizeCourses(parsed?.courses || parsed?.courseNumbers);
+      return {
+        courses: normalizeCourses(parsed?.courses || parsed?.courseNumbers),
+        completed: Array.isArray(parsed?.completed) ? parsed.completed : []
+      };
     } catch (_) {
-      return [];
+      return { courses: [], completed: [] };
     }
   };
   const saveCourses = courses => {
@@ -95,6 +98,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
       } else {
         top.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
           courses,
+          completed,
           updatedAt: new Date().toISOString()
         }));
       }
@@ -102,12 +106,17 @@ const SCU_COURSE_MONITOR_CONFIG = {
       console.warn("剩余课程保存失败：", error);
     }
   };
-  const savedCourses = loadSavedCourses();
+  const { courses: savedCourses, completed: savedCompleted } = loadProgress();
   const continueSavedCourses = savedCourses.length > 0 && window.confirm(
     `检测到上次未完成的课程：\n${savedCourses.map(formatTarget).join("、")}\n\n` +
     "点击“确定”继续监控这些课程；点击“取消”重新输入课程号。"
   );
   let courses = continueSavedCourses ? savedCourses : collectCourses();
+  let completed = continueSavedCourses ? savedCompleted : [];
+  // 仅缓存班次的时间，不保存网页节点或余量。每次提交仍以本次查询为准。
+  const catalog = new Map();
+  const selected = () => completed.filter(item => item.reason === "selected");
+  const needsSchedule = () => selected().length > 0 || new Set(courses.map(item => item.kch)).size > 1;
   const state = {
     stopped: false,
     roundRunning: false,
@@ -159,16 +168,18 @@ const SCU_COURSE_MONITOR_CONFIG = {
     });
   };
 
-  const ensureAvailableOnlyChecked = async () => {
+  const ensureAvailabilityFilter = async () => {
     const context = getContext();
     const checkbox = context && findAvailableOnlyCheckbox(context.doc);
     if (!checkbox) throw new Error("未找到“有课余量的课程”筛选框。");
-    if (!checkbox.checked) {
-      console.log("☑️ 正在开启“有课余量的课程”筛选。");
+    // 只看有余量的班次，可能把暂时满员的非冲突备选班次漏掉。
+    const availableOnly = !needsSchedule();
+    if (checkbox.checked !== availableOnly) {
+      console.log(availableOnly ? "开启余量筛选。" : "读取全部班次，包含暂时满员的班次。");
       checkbox.click();
       await sleep(600);
     }
-    if (!checkbox.checked) throw new Error("无法确认“有课余量的课程”筛选已开启。");
+    if (checkbox.checked !== availableOnly) throw new Error("无法确认“有课余量的课程”筛选状态。");
   };
 
   const setInputValue = (input, value) => {
@@ -363,6 +374,77 @@ const SCU_COURSE_MONITOR_CONFIG = {
     }
   });
 
+  const parseWeeks = data => {
+    // skzc 从第 1 周起逐位表示是否上课。没有可用位串时解析周次说明。
+    const mask = String(data.skzc ?? "").trim();
+    if (/^[01]+$/.test(mask) && mask.includes("1")) {
+      return [...mask].flatMap((bit, index) => bit === "1" ? [index + 1] : []);
+    }
+    const text = String(data.zcsm ?? "").replace(/[\s第周()（）]/g, "");
+    const weeks = new Set();
+    for (const part of text.split(/[,，、;；]/)) {
+      const match = /^(\d+)(?:[-~～至—](\d+))?([单双])?$/.exec(part);
+      if (!match) return null;
+      const start = Number(match[1]);
+      const end = Number(match[2] || match[1]);
+      if (start < 1 || end < start || end > 53) return null;
+      for (let week = start; week <= end; week++) {
+        if (!match[3] || week % 2 === (match[3] === "单" ? 1 : 0)) weeks.add(week);
+      }
+    }
+    return weeks.size ? [...weeks] : null;
+  };
+
+  const parseSlot = data => {
+    const day = Number(data.skxq);
+    const start = Number(data.skjc);
+    const count = Number(data.cxjc);
+    if (![day, start, count].every(Number.isSafeInteger) ||
+        day < 1 || day > 7 || start < 1 || count < 1) return null;
+    return { day, start, end: start + count - 1, weeks: parseWeeks(data) };
+  };
+
+  // 只和已选班次直接比较，不通过未选的中间课程传递冲突。
+  const scheduleStatus = slots => {
+    let unknown = !slots.length || slots.some(slot => !slot);
+    for (const { slots: occupied } of selected()) {
+      if (!occupied?.length) unknown = true;
+      for (const a of slots) {
+        for (const b of occupied || []) {
+          if (!a || !b) {
+            unknown = true;
+            continue;
+          }
+          if (a.day !== b.day || a.end < b.start || b.end < a.start) continue;
+          if (!a.weeks || !b.weeks) unknown = true;
+          else if (a.weeks.some(week => b.weeks.includes(week))) return "conflict";
+        }
+      }
+    }
+    return unknown ? "unknown" : "free";
+  };
+
+  const updateQueue = pending => {
+    if (pending) {
+      const { kch, kxh, slots } = pending.candidate;
+      completed.push({ kch, kxh, slots, reason: "selected" });
+    }
+    const previousLength = courses.length;
+    courses = courses.filter(course => {
+      if (course === pending?.course) return false;
+      const sameCourse = selected().some(item => item.kch === course.kch);
+      const sections = (catalog.get(course.kch) || []).filter(item => !course.kxh || item.kxh === course.kxh);
+      if (!sameCourse && (!sections.length || !sections.every(item => scheduleStatus(item.slots) === "conflict"))) {
+        return true;
+      }
+      completed.push({ ...course, reason: sameCourse ? "sameCourse" : "conflict" });
+      console.log("已完成并移出队列", formatTarget(course), sameCourse ? "同一课程已选中" : "与已选班次时间冲突");
+      return false;
+    });
+    if (pending || courses.length !== previousLength) saveCourses(courses);
+    if (!courses.length) state.stopped = true;
+  };
+
   const parseCourseRow = row => {
     const checkbox = row.querySelector('input[type="checkbox"][name="kcId"]');
     if (!checkbox?.value) return null;
@@ -375,12 +457,24 @@ const SCU_COURSE_MONITOR_CONFIG = {
         kch: String(data.kch),
         kxh: String(data.kxh),
         name: data.kcm || "未命名课程",
+        slot: parseSlot(data),
         availableSeats: Number(data.bkskyl)
       };
     } catch (error) {
       console.warn("无法解析课程行数据：", error);
       return null;
     }
+  };
+
+  const readSections = tbody => {
+    const rows = [...tbody.querySelectorAll("tr")].map(parseCourseRow).filter(Boolean);
+    const schedules = new Map();
+    for (const { kch, kxh, slot } of rows) {
+      const key = kch + "_" + kxh;
+      if (!schedules.has(key)) schedules.set(key, []);
+      schedules.get(key).push(slot);
+    }
+    return rows.map(item => ({ ...item, slots: schedules.get(formatTarget(item)) }));
   };
 
   const clearSubmitTimer = () => {
@@ -423,9 +517,10 @@ const SCU_COURSE_MONITOR_CONFIG = {
         !context.tbody.contains(row) || checkbox.disabled) return false;
     const checked = context.doc.querySelectorAll('input[type="checkbox"][name="kcId"]:checked');
     if (checked.length !== 1 || checked[0] !== checkbox) return false;
-    const current = parseCourseRow(row);
-    return current?.checkbox === checkbox && current.kch === candidate.kch &&
-      current.kxh === candidate.kxh && Number.isFinite(current.availableSeats) && current.availableSeats > 0;
+    const current = readSections(context.tbody).find(item => item.checkbox === checkbox);
+    return current?.row === row && current.kch === candidate.kch &&
+      current.kxh === candidate.kxh && Number.isFinite(current.availableSeats) && current.availableSeats > 0 &&
+      JSON.stringify(current.slots) === JSON.stringify(candidate.slots);
   };
 
   const pauseSubmission = (message, phase = "unknown") => {
@@ -459,8 +554,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
     }
     clearSubmitTimer();
     if (!full) {
-      courses = courses.filter(course => course !== pending.course);
-      saveCourses(courses);
+      updateQueue(pending);
       console.log(`✅ 选课成功：${pending.target} ${pending.name}`);
     }
     if (courses.length) uncheckPending();
@@ -471,7 +565,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
       scheduleNextRound(full ? 3000 : CONFIG.roundWaitTime);
     } else {
       state.stopped = true;
-      alert(`选课成功：\n${pending.target} ${pending.name}\n\n所有输入课程均已完成，已自动清空本次保存进度。`);
+      alert(`选课成功：\n${pending.target} ${pending.name}\n\n已无待选目标，同课备选和冲突目标已移出队列。`);
     }
   };
 
@@ -599,18 +693,33 @@ const SCU_COURSE_MONITOR_CONFIG = {
         throw new Error("查询期间页面或课程号发生变化。");
       }
       const boxes = [...current.tbody.querySelectorAll('input[name="kcId"]')];
-      if (!boxes.length) return [];
+      if (!boxes.length) {
+        catalog.delete(course.kch);
+        return [];
+      }
       if (!boxes.some(box => request.previous.has(box))) {
-        const sections = [...current.tbody.querySelectorAll("tr")].map(parseCourseRow).filter(Boolean);
+        const sections = readSections(current.tbody);
         if (sections.length !== boxes.length || sections.some(item =>
           item.kch !== course.kch || !Number.isFinite(item.availableSeats))) {
           throw new Error("无法确认表格中的课程号或余量。");
         }
         // 首次由查询按钮、精确参数及刷新后的课程行确认路径，后续只接受该路径。
         queryPath = request.path;
+        const checkTime = needsSchedule();
+        if (checkTime) {
+          if (findAvailableOnlyCheckbox(current.doc)?.checked !== false) {
+            throw new Error("余量筛选发生变化，无法确认全部班次。");
+          }
+          catalog.set(course.kch, sections.map(({ kxh, slots }) => ({ kxh, slots })));
+          updateQueue();
+          if (!courses.includes(course)) return [];
+        }
         const candidates = sections.filter(item => item.availableSeats > 0 &&
-          (!course.kxh || item.kxh === course.kxh));
-        console.log(`${formatTarget(course)}：有余量班次 ${candidates.length} 个。`);
+          (!course.kxh || item.kxh === course.kxh) && (!checkTime || scheduleStatus(item.slots) === "free"));
+        if (checkTime && sections.some(item => scheduleStatus(item.slots) === "unknown")) {
+          console.warn("无法核对部分班次时间，保留待选但跳过这些班次。", formatTarget(course));
+        }
+        console.log(`${formatTarget(course)}：符合条件的班次 ${candidates.length} 个。`);
         return candidates;
       }
       if (Date.now() >= deadline) throw new Error("未能确认课程表已刷新。");
@@ -625,12 +734,17 @@ const SCU_COURSE_MONITOR_CONFIG = {
     state.roundRunning = true;
     state.roundNumber += 1;
     try {
-      await ensureAvailableOnlyChecked();
+      await ensureAvailabilityFilter();
       if (state.stopped || revision !== state.revision) return;
       console.log(`\n========== 第 ${state.roundNumber} 轮基础监控 ==========`);
       for (const course of courses) {
         if (state.stopped || state.manualPause || revision !== state.revision) return;
+        if (!courses.includes(course)) continue;
         const candidates = await queryAvailableCandidates(course, revision);
+        if (!courses.length && revision === state.revision) {
+          alert("剩余目标均与已选班次冲突，已移出队列并停止监控。");
+          return;
+        }
         if (state.stopped || revision !== state.revision) return;
         const candidate = candidates.find(item => !item.checkbox.disabled);
         if (candidate) {
@@ -700,6 +814,9 @@ const SCU_COURSE_MONITOR_CONFIG = {
       top.sessionStorage.removeItem(STORAGE_KEY);
     } catch (_) {}
     stopMonitor();
+    completed = [];
+    courses = [];
+    catalog.clear();
     alert("已清空保存的剩余课程。请重新运行脚本并输入新的课程号。");
   };
 
@@ -728,6 +845,13 @@ const SCU_COURSE_MONITOR_CONFIG = {
     state.stopped = false;
     state.roundNumber = 0;
     courses = nextCourses;
+    completed = selected();
+    catalog.clear();
+    updateQueue();
+    if (!courses.length) {
+      alert("输入的课程均已选中。");
+      return;
+    }
     saveCourses(courses);
     try {
       installAjaxHooks();
@@ -780,7 +904,11 @@ const SCU_COURSE_MONITOR_CONFIG = {
   window.reset = resetCourseMonitorProgress;
   window.resetCourseMonitorProgress = resetCourseMonitorProgress;
   window.reselectCourses = reselectCourses;
-  window.courseMonitorStatus = () => ({ ...state, config: CONFIG });
+  window.courseMonitorStatus = () => ({
+    ...state, config: CONFIG,
+    remaining: courses.map(formatTarget),
+    completed: completed.map(({ kch, kxh, reason }) => ({ kch, kxh, reason }))
+  });
   window.__scuCourseMonitor = {
     stop: stopMonitor,
     resume: resumeMonitor,
@@ -790,7 +918,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
   };
 
   installResetButton();
-  console.log("🚀 SCU Course Monitor 基础选课流程已启动（无分组）。");
+  console.log("🚀 SCU Course Monitor 已启动，同课备选和时间冲突检查已启用。");
   console.log("🚀 发现第一门有余量课程后将自动勾选并提交；成功后继续监控剩余课程。");
   console.log("停止：stopCourseMonitor()；恢复：resumeCourseMonitor()；右下角按钮可重新选择课程。");
   scheduleNextRound(0);

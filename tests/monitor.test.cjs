@@ -11,6 +11,7 @@ function paused(s, count = 0) {
 test("按指定课序号选择，成功后自动续选并跳过零余量班次", async () => {
   const s = setup({
     targets: [A, "02", B, ""],
+    availableOnly: false,
     list: k => [section(k, "01", k === A ? 1 : 0), section(k, "02")]
   });
   await s.advance(2500);
@@ -73,6 +74,7 @@ for (const kind of ["禁用", "零余量", "空表"]) {
   test("首门课程" + kind + "时按顺序查询下一门，保留最低间隔", async () => {
     const s = setup({
       targets: [A, "", B, ""],
+      availableOnly: false,
       list: k => k === B ? [section(B)] : kind === "空表" ? []
         : [section(A, "01", kind === "零余量" ? 0 : 1, kind === "禁用")]
     });
