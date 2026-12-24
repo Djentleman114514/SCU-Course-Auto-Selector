@@ -1,4 +1,4 @@
-// 仅运行仓库内的 Console 脚本。时间、DOM、jQuery 事件和存储均在内存中模拟。
+// 运行仓库内的用户脚本或扩展核心。时间、DOM、jQuery 事件和存储均在内存中模拟。
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const vm = require("node:vm");
@@ -13,7 +13,7 @@ function section(kch, kxh = "01", bkskyl = 1, disabled = false) {
 function setup({
   targets = [A, ""], list = k => [section(k)], captcha = false,
   queryMode = "normal", queryRequest = k => ({ url: "/query", data: "kch=" + k }),
-  renderDelay = 0, submitInFrame = false, availableOnly = true, store = new Map()
+  renderDelay = 0, submitInFrame = false, availableOnly = true, store = new Map(), sidebar = false
 } = {}) {
   const timers = new Map(), events = new Set();
   const queries = [], submissions = [], alerts = [];
@@ -158,11 +158,14 @@ function setup({
     console: { log() {}, warn() {}, error() {} }, tijiao: send
   };
   win.window = win.top = win;
-  vm.runInNewContext(source, win, { filename: "scu-course-monitor.user.js" });
+  const monitor = sidebar
+    ? vm.runInNewContext(require("../scripts/build.cjs").monitorCore() +
+      "\ncreateCourseMonitor({ console, alert });", win)
+    : vm.runInNewContext(source, win, { filename: "scu-course-monitor.user.js" });
   return {
-    win, queries, submissions, alerts, advance, respond, send, render, boxes, input, filter, store,
+    monitor, win, queries, submissions, alerts, advance, respond, send, render, boxes, input, filter, store,
     showCaptcha() { captcha = true; },
-    status: () => win.courseMonitorStatus(),
+    status: () => sidebar ? monitor.status() : win.courseMonitorStatus(),
     saved: () => JSON.parse([...store.values()][0] || "{}").courses || []
   };
 }

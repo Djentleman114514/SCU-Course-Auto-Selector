@@ -17,6 +17,9 @@
 // 即可继续监控，无需重新输入。
 // 同一课程号的多个课序号互为备选。选中后只排除与实际选中班次冲突的时段。
 // ============================================================================
+(() => {
+"use strict";
+// ==MonitorCore==
 const SCU_COURSE_MONITOR_CONFIG = {
   queryMinInterval: 1800,
   queryStartTimeout: 3000,
@@ -26,12 +29,30 @@ const SCU_COURSE_MONITOR_CONFIG = {
   submitResponseTimeout: 15000
 };
 
-(() => {
-  "use strict";
+// 选课窗口可能在进入自由选课后才加载，也可能在查询之间被替换。
+function getContext() {
+  const parent = top.document;
+  const frames = new Set([parent.getElementById("ifra"), parent.getElementById("iframe-xk"),
+    ...(parent.querySelectorAll?.("iframe") || [])]);
+  for (const frame of frames) {
+    const doc = frame?.contentDocument;
+    const input = doc?.getElementById("kch");
+    const queryButton = doc?.getElementById("queryButton");
+    const tbody = doc?.getElementById("xirxkxkbody");
+    if (input && queryButton && tbody) {
+      return { doc, win: frame.contentWindow, input, queryButton, tbody };
+    }
+  }
+  return null;
+}
 
-  try {
-    window.__scuCourseMonitor?.stop?.();
-  } catch (_) {}
+function createCourseMonitor(panel) {
+  const { console, alert } = panel || window;
+  if (!panel) {
+    try {
+      window.__scuCourseMonitor?.stop?.();
+    } catch (_) {}
+  }
 
   const CONFIG = SCU_COURSE_MONITOR_CONFIG;
   const SUBMIT_URL_KEY = "/student/courseSelect/selectCourse/checkInputCodeAndSubmit";
@@ -85,7 +106,8 @@ const SCU_COURSE_MONITOR_CONFIG = {
       const parsed = raw && JSON.parse(raw);
       return {
         courses: normalizeCourses(parsed?.courses || parsed?.courseNumbers),
-        completed: Array.isArray(parsed?.completed) ? parsed.completed : []
+        completed: Array.isArray(parsed?.completed) ? parsed.completed : [],
+        verify: typeof parsed?.verify === "string" ? parsed.verify : ""
       };
     } catch (_) {
       return { courses: [], completed: [] };
@@ -99,6 +121,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
         top.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
           courses,
           completed,
+          verify,
           updatedAt: new Date().toISOString()
         }));
       }
@@ -106,19 +129,24 @@ const SCU_COURSE_MONITOR_CONFIG = {
       console.warn("剩余课程保存失败：", error);
     }
   };
-  const { courses: savedCourses, completed: savedCompleted } = loadProgress();
-  const continueSavedCourses = savedCourses.length > 0 && window.confirm(
+  const { courses: savedCourses, completed: savedCompleted, verify: savedVerify } = loadProgress();
+  let verify = savedVerify || "";
+  const continueSavedCourses = savedCourses.length > 0 && (Boolean(panel) || window.confirm(
     `检测到上次未完成的课程：\n${savedCourses.map(formatTarget).join("、")}\n\n` +
     "点击“确定”继续监控这些课程；点击“取消”重新输入课程号。"
-  );
-  let courses = continueSavedCourses ? savedCourses : collectCourses();
+  ));
+  if (!panel && continueSavedCourses && verify && !window.confirm(
+    `请先核对 ${verify} 尚未选中且没有提交在途，再确认继续。`
+  )) return;
+  if (!panel) verify = "";
+  let courses = panel || continueSavedCourses ? savedCourses : collectCourses();
   let completed = continueSavedCourses ? savedCompleted : [];
   // 仅缓存班次的时间，不保存网页节点或余量。每次提交仍以本次查询为准。
   const catalog = new Map();
   const selected = () => completed.filter(item => item.reason === "selected");
   const needsSchedule = () => selected().length > 0 || new Set(courses.map(item => item.kch)).size > 1;
   const state = {
-    stopped: false,
+    stopped: Boolean(panel),
     roundRunning: false,
     submitInProgress: false,
     manualPause: false,
@@ -131,7 +159,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
   };
   const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-  if (courses.length === 0) {
+  if (!panel && courses.length === 0) {
     if (savedCourses.length > 0 && !continueSavedCourses) {
       saveCourses([]);
     }
@@ -139,20 +167,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
     return;
   }
 
-  saveCourses(courses);
-
-  const getContext = () => {
-    const iframe =
-      top.document.getElementById("ifra") ||
-      top.document.getElementById("iframe-xk") ||
-      top.document.querySelector("iframe");
-    const doc = iframe?.contentDocument;
-    const win = iframe?.contentWindow;
-    const input = doc?.getElementById("kch");
-    const queryButton = doc?.getElementById("queryButton");
-    const tbody = doc?.getElementById("xirxkxkbody");
-    return input && queryButton && tbody ? { doc, win, input, queryButton, tbody } : null;
-  };
+  if (!panel) saveCourses(courses);
 
   const findAvailableOnlyCheckbox = doc => {
     const boxes = [...doc.querySelectorAll('input[type="checkbox"]')]
@@ -526,6 +541,10 @@ const SCU_COURSE_MONITOR_CONFIG = {
   const pauseSubmission = (message, phase = "unknown") => {
     clearSubmitTimer();
     state.pending.phase = phase;
+    if (panel && ["unknown", "manual"].includes(phase)) {
+      verify = state.pending.target;
+      saveCourses(courses);
+    }
     state.manualPause = true;
     state.submitInProgress = false;
     const warning = phase === "unknown" ? "\n请先核对已选课程。确认未选中后才可调用 resumeCourseMonitor()。" : "";
@@ -553,6 +572,8 @@ const SCU_COURSE_MONITOR_CONFIG = {
       return;
     }
     clearSubmitTimer();
+    verify = "";
+    if (full && panel) saveCourses(courses);
     if (!full) {
       updateQueue(pending);
       console.log(`✅ 选课成功：${pending.target} ${pending.name}`);
@@ -666,6 +687,10 @@ const SCU_COURSE_MONITOR_CONFIG = {
 
     // 先启用超时保护，以覆盖同步响应和页面未真正发出请求两种情况。
     pending.phase = "sending";
+    if (panel) {
+      verify = pending.target;
+      saveCourses(courses);
+    }
     startSubmitTimer(pending);
     try {
       top.tijiao();
@@ -783,20 +808,29 @@ const SCU_COURSE_MONITOR_CONFIG = {
       state.pending.phase = "unknown";
       state.manualPause = true;
     }
+    if (panel && state.pending?.phase === "preparing") {
+      uncheckPending();
+      state.pending = null;
+    }
     state.submitInProgress = false;
     console.log("🛑 已停止基础选课流程。");
   };
 
   const resumeMonitor = () => {
     if (state.submitInProgress || (!state.manualPause && !state.stopped) || !courses.length) return;
-    if (["unknown", "manual"].includes(state.pending?.phase) && !window.confirm(
-      `请先核对已选课程。确认 ${state.pending.target} 尚未选中且没有提交在途，才可继续重试。\n已选中或结果不明时请取消。`
+    const retryTarget = verify || (["unknown", "manual"].includes(state.pending?.phase) && state.pending.target);
+    if (retryTarget && !window.confirm(
+      `请先核对已选课程。确认 ${retryTarget} 尚未选中且没有提交在途，才可继续重试。\n已选中或结果不明时请取消。`
     )) return;
     try {
       installAjaxHooks();
     } catch (error) {
       alert(`无法恢复选课流程：${error.message}`);
       return;
+    }
+    if (panel) {
+      verify = "";
+      saveCourses(courses);
     }
     state.revision += 1;
     uncheckPending();
@@ -805,7 +839,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
     state.submitInProgress = false;
     state.manualPause = false;
     state.stopped = false;
-    console.log("▶️ 已恢复基础选课流程。");
+    console.log(panel && !state.roundNumber ? "已开始监控。" : "▶️ 已恢复基础选课流程。");
     scheduleNextRound(0);
   };
 
@@ -814,10 +848,17 @@ const SCU_COURSE_MONITOR_CONFIG = {
       top.sessionStorage.removeItem(STORAGE_KEY);
     } catch (_) {}
     stopMonitor();
+    if (panel) {
+      uncheckPending();
+      state.pending = null;
+      state.manualPause = false;
+      state.roundNumber = 0;
+      verify = "";
+    }
     completed = [];
     courses = [];
     catalog.clear();
-    alert("已清空保存的剩余课程。请重新运行脚本并输入新的课程号。");
+    if (!panel) alert("已清空保存的剩余课程。请重新运行脚本并输入新的课程号。");
   };
 
   const reselectCourses = () => {
@@ -891,6 +932,37 @@ const SCU_COURSE_MONITOR_CONFIG = {
     top.document.body.appendChild(button);
   };
 
+  // 侧边栏只在用户明确启动时绑定请求监听。编辑计划不会启动查询。
+  if (panel) {
+    return {
+      stop: stopMonitor,
+      resume: resumeMonitor,
+      reset: resetCourseMonitorProgress,
+      status: () => ({
+        stopped: state.stopped, paused: state.manualPause, round: state.roundNumber,
+        phase: state.pending?.phase, verify, courses, completed
+      }),
+      edit(next) {
+        if ((!state.stopped && !state.manualPause) || state.submitInProgress) return false;
+        const normalized = normalizeCourses(next);
+        if (normalized.length !== next.length) return false;
+        if (verify && !normalized.some(c => c.kch === verify.split("_")[0])) {
+          if (!window.confirm(`请先核对 ${verify} 的提交结果。确认移除这个课程号的待选记录？`)) return false;
+          verify = "";
+        }
+        if (!state.stopped || state.pending) stopMonitor();
+        uncheckPending();
+        state.pending = null;
+        state.manualPause = false;
+        courses = normalized;
+        catalog.clear();
+        updateQueue();
+        saveCourses(courses);
+        return true;
+      }
+    };
+  }
+
   try {
     installAjaxHooks();
   } catch (error) {
@@ -922,4 +994,7 @@ const SCU_COURSE_MONITOR_CONFIG = {
   console.log("🚀 发现第一门有余量课程后将自动勾选并提交；成功后继续监控剩余课程。");
   console.log("停止：stopCourseMonitor()；恢复：resumeCourseMonitor()；右下角按钮可重新选择课程。");
   scheduleNextRound(0);
+}
+// ==/MonitorCore==
+createCourseMonitor();
 })();

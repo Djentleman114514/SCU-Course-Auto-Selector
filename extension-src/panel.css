@@ -1,0 +1,102 @@
+:host {
+  all: initial;
+  --ink: #183630;
+  --green: #15634e;
+  --muted: #637570;
+  --border: #e0e8e5;
+  position: fixed;
+  z-index: 2147483647;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink);
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  text-align: left;
+  color-scheme: light;
+}
+:host([hidden]), [hidden] { display: none !important }
+* { box-sizing: border-box }
+aside, #open { box-shadow: 0 16px 48px #0b31252b, 0 2px 9px #143b321c; overflow: hidden }
+aside { width: min(366px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); background: white;
+  display: flex; flex-direction: column; border: 1px solid #143b321c; border-radius: 20px }
+#body { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin }
+header, footer { flex: none }
+header { padding: 18px 20px 15px; background: radial-gradient(100% 160% at 100% 20%, #216a58, transparent), #124a40; color: white }
+.line, button, h2, .item, .hint { display: flex; align-items: center; gap: 6px }
+.line { justify-content: space-between }
+h1, h2 { margin: 0; letter-spacing: .02em }
+h1 { font-size: 18px; flex: 1; margin-left: 4px }
+h2 { font-size: 14px }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round;
+  stroke-linejoin: round; flex: none }
+.logo { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px;
+  color: #c2f8d3; background: #ffffff17; border: 1px solid #ffffff21 }
+.logo svg, #open svg { width: 23px; height: 23px }
+button, input, textarea { font: inherit; border-radius: 8px; color: inherit }
+button { background: transparent; color: var(--green); justify-content: center; cursor: pointer; border: none; padding: 5px;
+  font-size: 13px; line-height: 20px; white-space: nowrap; transition: background .14s }
+button:disabled { opacity: .42; cursor: default }
+button:enabled:hover { background: #ecf5f0 }
+button:focus-visible, input:focus, textarea:focus { outline: 2px solid #49ad89; outline-offset: 1px }
+#collapse { background: #ffffff19; color: white; width: 30px; height: 30px }
+#collapse:hover { background: #ffffff30 }
+#open { padding: 12px 16px; border-radius: 16px; color: white; font-size: 14px; background: #155749 }
+#open:hover, #run:enabled:hover { background: #0d4537 }
+.status { color: #c5e5d9; font-size: 12px; margin-top: 15px }
+#state { display: flex; align-items: center; gap: 9px; color: #edfff8 }
+#state::before { content: ""; display: block; width: 7px; height: 7px; border-radius: 50%;
+  background: #93f3ad; box-shadow: 0 0 0 4px #95ffac1f; margin-left: 3px }
+section, footer { padding: 14px 19px 16px }
+#notice { margin: 14px 18px 0; padding: 10px 12px; border-radius: 9px; white-space: pre-line;
+  font-size: 13px; color: #864300; background: #fff4df; overflow-wrap: anywhere }
+#notice.ok { background: #ecf8ef; color: var(--green) }
+.tabs { justify-content: start; gap: 14px; border-bottom: 1px solid var(--border) }
+.tabs button { padding: 3px 0 11px; color: var(--muted); border-radius: 0; font-size: 14px; background: transparent }
+.tabs button[aria-pressed=true] { box-shadow: 0 2px var(--green); color: var(--green); font-weight: 600 }
+b { font-size: 12px; min-width: 20px; background: #f1f3f3; border-radius: 6px }
+[aria-pressed=true] b { background: #e2f4e9 }
+#reset { font-size: 12px; margin-left: auto }
+#reset:hover:enabled { color: #ad3021 }
+#items { max-height: clamp(144px, 26vh, 265px); overflow: auto; scrollbar-width: thin; padding: 2px 0 }
+.empty { text-align: center; font-size: 13px; padding: 22px 7px; background: #f6f9f8; border: 1px dashed #d4e1dc;
+  color: var(--muted); margin: 14px 0 0; border-radius: 9px }
+.item { padding: 9px 0; gap: 3px; border-bottom: 1px solid #eff3f2 }
+.item[draggable=true] { cursor: grab }
+.over { background: #e3f6eb }
+.item button { color: var(--muted) }
+.item button:last-child:hover { color: #ad3021; background: #fff0ed }
+.rank { color: var(--green); width: 30px; text-align: center; background: #edf6f1; border-radius: 7px;
+  padding: 4px 2px; font: 600 12px/20px ui-monospace, monospace; margin-right: 7px }
+.detail { min-width: 0; flex: 1; overflow-wrap: anywhere }
+strong { display: block; font-weight: 600 }
+small, .success, .reason { display: block; font-size: 12px; color: var(--muted) }
+.success { color: var(--green); font-weight: 600 }
+.order { padding: 7px 0 1px }
+#editor { margin-top: 9px }
+#single { display: grid; gap: 10px; grid-template-columns: 1.4fr 1fr }
+label { display: block; font-size: 12px; color: var(--muted); margin-top: 6px }
+input, textarea { font-size: 14px; width: 100%; min-width: 0; color: var(--ink); background: white;
+  padding: 9px 10px; display: block; margin-top: 4px; border: 1px solid #cfdbd6; resize: vertical }
+#add { width: 100%; background: #edf7f1; border: 1px solid #d2e9db; margin-top: 10px; padding: 8px; font-weight: 600 }
+#add:hover { background: #def1e6 }
+#error:not(:empty) { color: #ac3729; font-size: 13px; margin-top: 8px; overflow-wrap: anywhere }
+#activity { border-top: 1px solid var(--border); padding-top: 9px }
+#activity button { color: var(--muted); font-size: 12px }
+#logs { overflow: auto; max-height: 104px; min-height: 46px; scrollbar-width: thin; margin-top: 4px }
+#logs div { display: flex; align-items: baseline; gap: 10px; font-size: 12px; color: #506962;
+  padding: 3px 0; overflow-wrap: anywhere; white-space: pre-line }
+#logs .warn { color: #9c5416 }
+time { flex: none; white-space: nowrap; font: 11px ui-monospace, monospace; color: #71857f }
+footer { border-top: 1px solid var(--border); padding: 13px 19px 18px; background: #f8faf9 }
+.hint { font-size: 12px; color: #526a63; margin-bottom: 12px; align-items: flex-start }
+.hint svg { margin-top: 2px }
+footer button { height: 44px; font-size: 14px; font-weight: 600; border-radius: 10px }
+#run { flex: 1; color: white; background: var(--green) }
+#run svg, #stop svg { fill: currentColor; width: 14px }
+#stop { border: 1px solid #cddbd6; color: var(--ink); width: 30%; background: white }
+@media(max-height: 580px) {
+  header, footer { padding: 9px 14px }
+  .status { margin-top: 4px }
+  footer button { height: 34px }
+  .hint { margin-bottom: 5px }
+}
