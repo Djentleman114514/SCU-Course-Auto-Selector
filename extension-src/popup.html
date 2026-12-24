@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>川大选课助手</title>
+  <style>
+    * { box-sizing: border-box }
+    body { width: 312px; margin: 0; color: #183630; background: #fff;
+      font: 13px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif }
+    header, button, h2, #summary { display: flex; align-items: center; gap: 9px }
+    header { padding: 16px 18px 12px; border-bottom: 1px solid #e4ece9 }
+    h1 { font-size: 16px; margin: 0; flex: 1 }
+    small { color: #607871; font-size: 12px }
+    main { padding: 16px 18px 18px }
+    h2 { margin: 0; font-size: 17px; letter-spacing: .02em }
+    h2::before { content: ""; width: 8px; height: 8px; margin: 0 4px;
+      background: #229461; border-radius: 50%; box-shadow: 0 0 0 4px #e0f5ea }
+    [data-tone="wait"]::before { background: #ce8015; box-shadow: 0 0 0 4px #fff2da }
+    [data-tone="idle"]::before { background: #768e8a; box-shadow: 0 0 0 4px #eaf0ee }
+    p { margin: 7px 0 0; color: #526a63; overflow-wrap: anywhere }
+    #summary { background: #f1f7f4; border-radius: 9px; padding: 9px 12px;
+      justify-content: space-between; color: #245749; margin-top: 12px }
+    button { color: white; background: #15634e; border: 0; border-radius: 9px;
+      width: 100%; padding: 11px; font: inherit; font-size: 14px; font-weight: 600;
+      cursor: pointer; justify-content: center; margin-top: 16px }
+    button:hover { background: #0e493c }
+    button:focus-visible { outline: 2px solid #50ab88; outline-offset: 2px }
+    [hidden] { display: none !important }
+  </style>
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <header><img src="icons/32.png" width="30" height="30" alt=""><h1>川大选课助手</h1><small id="version"></small></header>
+  <main>
+    <div role="status">
+      <h2 id="status" data-tone="idle">正在连接…</h2>
+      <p id="hint"></p>
+      <div id="summary" hidden><span id="remaining"></span><span id="round"></span></div>
+    </div>
+    <button id="show" hidden>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/>
+      </svg>
+      打开侧边栏
+    </button>
+  </main>
+</body>
+</html>

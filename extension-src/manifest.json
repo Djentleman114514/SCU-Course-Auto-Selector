@@ -1,7 +1,11 @@
 {
   "manifest_version": 3,
   "name": "川大选课助手",
-  "version": "2.0.0",
+  "version": "2.1.0",
+  "action": {
+    "default_title": "川大选课助手 · 查看状态与打开侧边栏",
+    "default_popup": "popup.html"
+  },
   "description": "在四川大学自由选课页面管理待选班次，按优先级监控余量并自动提交。",
   "icons": {
     "16": "icons/16.png",
@@ -10,6 +14,12 @@
     "128": "icons/128.png"
   },
   "content_scripts": [{
+    "matches": ["*://zhjw.scu.edu.cn/*", "*://xk.scu.edu.cn/*"],
+    "js": ["bridge.js"],
+    "world": "ISOLATED",
+    "run_at": "document_idle",
+    "all_frames": false
+  }, {
     "matches": ["*://zhjw.scu.edu.cn/*", "*://xk.scu.edu.cn/*"],
     "js": ["assistant.js"],
     "world": "MAIN",

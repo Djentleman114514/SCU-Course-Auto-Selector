@@ -27,7 +27,7 @@ jobs:
         run: |
           node --test tests/*.test.cjs
           node scripts/build.cjs
-          node --check dist/SCU-Course-Assistant/assistant.js
+          for file in dist/SCU-Course-Assistant/*.js; do node --check "$file"; done
       - name: 校验版本并生成安装包
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then

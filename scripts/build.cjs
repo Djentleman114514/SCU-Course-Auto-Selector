@@ -26,11 +26,12 @@ function bundle() {
 if (require.main === module) {
   const out = path.join(root, "dist", "SCU-Course-Assistant");
   fs.mkdirSync(out, { recursive: true });
-  fs.copyFileSync(path.join(src, "manifest.json"), path.join(out, "manifest.json"));
+  for (const file of ["manifest.json", "popup.html", "popup.js", "bridge.js", "安装说明.txt"]) {
+    fs.copyFileSync(path.join(src, file), path.join(out, file));
+  }
   fs.cpSync(path.join(src, "icons"), path.join(out, "icons"), { recursive: true });
   fs.writeFileSync(path.join(out, "assistant.js"), bundle());
   fs.copyFileSync(path.join(root, "LICENSE"), path.join(out, "LICENSE"));
-  fs.copyFileSync(path.join(src, "安装说明.txt"), path.join(out, "安装说明.txt"));
   console.log(out);
 }
 module.exports = { bundle, monitorCore };

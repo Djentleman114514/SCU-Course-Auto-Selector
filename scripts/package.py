@@ -19,7 +19,8 @@ def main():
         parser.error(f"标签 {args.tag} 与扩展版本不一致，应为 v{version}")
 
     # 仅打包运行所需的文件，避免把本地调试文件或旧构建产物一起发布。
-    names = {"manifest.json", "LICENSE", "安装说明.txt", *manifest["icons"].values()}
+    names = {"manifest.json", "LICENSE", "安装说明.txt", *manifest["icons"].values(),
+             manifest["action"]["default_popup"], "popup.js"}
     for script in manifest["content_scripts"]:
         names.update(script["js"])
     files = [folder / name for name in sorted(names)]

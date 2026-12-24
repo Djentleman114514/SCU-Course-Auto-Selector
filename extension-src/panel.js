@@ -30,6 +30,11 @@ root.innerHTML = `
     </div>
     <div class="line status"><span id="state" role="status"></span><span id="round"></span></div>
   </header>
+  <section id="waiting" hidden>
+    <h2>请进入「自由选课」</h2>
+    <p>登录教务系统后，进入自由选课页面，将课程类别设为「全部」。识别到课程表后，这里会自动显示待选计划。</p>
+    <small>如果已经进入，请等课程表加载完成，或刷新页面后重试。</small>
+  </section>
   <div id="body">
     <div id="notice" role="alert" hidden></div>
     <section>
@@ -361,11 +366,11 @@ function attachRows() {
 const rows = new MutationObserver(changes => {
   if (changes.some(change => !change.target.closest?.("[data-scu-add]"))) attachRows();
 });
-function connect() {
+function connect(open = false) {
   const body = getContext()?.tbody;
-  if (!body && !monitor) return;
-  if (!monitor) {
-    document.body.append(host);
+  if (!body && !open && !currentBody) return;
+  if (!host.isConnected) document.body.append(host);
+  if (body && !monitor) {
     monitor = createCourseMonitor({
       console: { log: (...args) => log("normal", ...args), warn: (...args) => log("warn", ...args),
         error: (...args) => log("warn", ...args) },
@@ -386,11 +391,22 @@ function connect() {
       toggle(true);
     }
   }
-  if (host.hidden !== !body) host.hidden = !body;
-  if (body) {
-    const s = monitor.status();
-    if (!lastStatus || Object.keys(s).some(k => s[k] !== lastStatus[k])) render();
+  if (host.hidden !== (!body && !open)) host.hidden = !body && !open;
+  if (open) toggle(false);
+  if ($("#waiting").hidden !== Boolean(body)) {
+    $("#waiting").hidden = Boolean(body);
+    $("#body").hidden = $("footer").hidden = !body;
   }
+  if (!body) {
+    lastStatus = null;
+    $("#state").textContent = $("#open span").textContent = "等待自由选课";
+    $("#round").textContent = "";
+    return;
+  }
+  const s = monitor.status();
+  if (!lastStatus || Object.keys(s).some(k => s[k] !== lastStatus[k])) render();
 }
+// 工具栏仅可展开面板，查询与提交仍须由用户在侧边栏启动。
+document.addEventListener("scu-assistant:open", () => connect(true));
 connect();
 setInterval(connect, 800);

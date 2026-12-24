@@ -3,6 +3,7 @@ const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { writeFileSync } = require("node:fs");
+const toolbar = require("./toolbar.cjs");
 const dir = path.resolve(__dirname, "../dist/SCU-Course-Assistant");
 const url = "https://zhjw.scu.edu.cn/student/courseSelect/test";
 const A = "105267020", B = "104563030";
@@ -70,8 +71,9 @@ async function run(channel) {
   });
   try {
     const cdp = await ctx.browser().newBrowserCDPSession();
-    await cdp.send("Extensions.loadUnpacked", { path: dir });
-    await ctx.route("**/*", route => route.request().url() === url ?
+    const { id } = await cdp.send("Extensions.loadUnpacked", { path: dir });
+    const outside = "https://example.invalid/";
+    await ctx.route(/^https?:/, route => [url, outside].includes(route.request().url()) ?
       route.fulfill({ contentType: "text/html; charset=utf-8", body: fixture }) : route.abort());
     const page = ctx.pages()[0] || await ctx.newPage();
     await page.bringToFront();
@@ -109,9 +111,24 @@ async function run(channel) {
         clip: { x: box.x-16, y: box.y-16, width: box.width+32, height: box.height+32 }
       }));
     };
+    const popup = () => toolbar(cdp, id, page.url());
+    await page.goto(outside);
+    let menu = await popup();
+    await menu.wait("当前标签页未连接");
+    assert.equal(await menu.visible(), false);
+    await menu.close();
     await page.goto(url);
     assert.equal(await panel.count(), 0);
+    menu = await popup();
+    await menu.wait("等待自由选课");
+    await menu.close(true);
+    await panel.locator("#waiting").waitFor();
+    assert.equal(await panel.locator("#run").isVisible(), false);
+    menu = await popup();
+    await menu.wait("等待自由选课");
     await body();
+    await menu.wait("准备就绪");
+    await menu.close();
     await panel.waitFor();
     await screenshot("idle");
     await addFirst();
@@ -128,7 +145,12 @@ async function run(channel) {
     await press(panel.locator('button[title="下移"]').first());
     await screenshot("plan");
     await click("collapse");
-    await click("open");
+    menu = await popup();
+    await menu.wait("待选 3 个班次");
+    if (process.env.SCU_PREVIEW && channel === "chrome") await menu.screenshot();
+    await menu.close(true);
+    await panel.locator("aside").waitFor();
+    assert.deepEqual(await count(), [0,0]);
     await page.reload();
     await body();
     await panel.waitFor();
@@ -138,8 +160,16 @@ async function run(channel) {
     await page.waitForFunction(() => queries.length > 0, null, { polling: 50 });
     await click("run");
     await state("已暂停");
+    await click("collapse");
+    menu = await popup();
+    await menu.wait("已暂停");
+    await menu.close(true);
+    await state("已暂停");
     assert.deepEqual(await count(), [1,0]);
     await click("run");
+    menu = await popup();
+    await menu.wait("监控中");
+    await menu.close();
     await state("处理完成");
     assert.deepEqual(await count(), [3,1]);
     await click("history");
@@ -153,6 +183,9 @@ async function run(channel) {
     await click("add");
     await click("run");
     await state("等待验证码");
+    menu = await popup();
+    await menu.wait("等待验证码");
+    await menu.close(true);
     assert.deepEqual(await count(), [4,1]);
     await page.evaluate(() => { document.getElementById("submitCode").value="1234"; window.tijiao(); });
     await state("处理完成");
