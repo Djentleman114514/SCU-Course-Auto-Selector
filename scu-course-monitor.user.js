@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SCU Course Monitor - Basic Flow
 // @namespace    scu-course-monitor
-// @version      1.2.0
+// @version      1.2.1
 // @description  四川大学自由选课监控，按课序号选择班次，选中后排除同课及冲突班次
 // @match        https://*.scu.edu.cn/*
 // @grant        none
@@ -172,29 +172,30 @@ function createCourseMonitor(panel) {
   const findAvailableOnlyCheckbox = doc => {
     const boxes = [...doc.querySelectorAll('input[type="checkbox"]')]
       .filter(checkbox => checkbox.name !== "kcId");
-    return boxes.find(checkbox => {
-      let node = checkbox;
-      for (let level = 0; level < 5 && node; level += 1) {
-        const text = (node.innerText || node.textContent || "").replace(/\s+/g, "");
-        if (text.includes("有课余量的课程")) return true;
-        node = node.parentElement;
+    const matches = node => /有课?余量的课程/.test((node.innerText || node.textContent || "").replace(/\s+/g, ""));
+    const labeled = boxes.find(box => [...(box.labels || [])].some(matches));
+    if (labeled) return labeled;
+    // 未关联 label 时，从最近的文字容器开始找，避免误点同一行的其他筛选框。
+    for (const box of boxes) {
+      let node = box;
+      for (let level = 0; level < 5 && node; level++, node = node.parentElement) {
+        if (node !== box && node.querySelectorAll('input[type="checkbox"]').length > 1) break;
+        if (matches(node)) return box;
       }
-      return false;
-    });
+    }
   };
 
-  const ensureAvailabilityFilter = async () => {
-    const context = getContext();
-    const checkbox = context && findAvailableOnlyCheckbox(context.doc);
+  const disableAvailabilityFilter = async doc => {
+    const checkbox = findAvailableOnlyCheckbox(doc);
     if (!checkbox) throw new Error("未找到“有课余量的课程”筛选框。");
-    // 只看有余量的班次，可能把暂时满员的非冲突备选班次漏掉。
-    const availableOnly = !needsSchedule();
-    if (checkbox.checked !== availableOnly) {
-      console.log(availableOnly ? "开启余量筛选。" : "读取全部班次，包含暂时满员的班次。");
-      checkbox.click();
-      await sleep(600);
+    // 单门蹲守也要查到满员班次，否则页面可能直接返回查询失败。
+    if (!checkbox.checked) return;
+    console.log("关闭余量筛选，包含暂时满员的班次。");
+    checkbox.click();
+    await sleep(600);
+    if (findAvailableOnlyCheckbox(doc)?.checked !== false) {
+      throw new Error("无法确认“有课余量的课程”筛选已关闭。");
     }
-    if (checkbox.checked !== availableOnly) throw new Error("无法确认“有课余量的课程”筛选状态。");
   };
 
   const setInputValue = (input, value) => {
@@ -700,8 +701,12 @@ function createCourseMonitor(panel) {
   }
 
   const queryAvailableCandidates = async (course, revision) => {
+    const doc = getContext()?.doc;
+    if (!doc) throw new Error("找不到课程号输入框、查询按钮或课程列表。");
+    await disableAvailabilityFilter(doc);
+    if (state.stopped || revision !== state.revision) return [];
     const context = getContext();
-    if (!context) throw new Error("找不到课程号输入框、查询按钮或课程列表。");
+    if (context?.doc !== doc) throw new Error("查询前选课页面发生变化。");
     console.log(`🔎 查询 ${formatTarget(course)}…`);
     setInputValue(context.input, course.kch);
     const queryStartedAt = Date.now();
@@ -716,6 +721,9 @@ function createCourseMonitor(panel) {
       const current = getContext();
       if (current?.doc !== context.doc || current.input.value !== course.kch) {
         throw new Error("查询期间页面或课程号发生变化。");
+      }
+      if (findAvailableOnlyCheckbox(current.doc)?.checked !== false) {
+        throw new Error("余量筛选发生变化，无法确认全部班次。");
       }
       const boxes = [...current.tbody.querySelectorAll('input[name="kcId"]')];
       if (!boxes.length) {
@@ -732,9 +740,6 @@ function createCourseMonitor(panel) {
         queryPath = request.path;
         const checkTime = needsSchedule();
         if (checkTime) {
-          if (findAvailableOnlyCheckbox(current.doc)?.checked !== false) {
-            throw new Error("余量筛选发生变化，无法确认全部班次。");
-          }
           catalog.set(course.kch, sections.map(({ kxh, slots }) => ({ kxh, slots })));
           updateQueue();
           if (!courses.includes(course)) return [];
@@ -759,8 +764,6 @@ function createCourseMonitor(panel) {
     state.roundRunning = true;
     state.roundNumber += 1;
     try {
-      await ensureAvailabilityFilter();
-      if (state.stopped || revision !== state.revision) return;
       console.log(`\n========== 第 ${state.roundNumber} 轮基础监控 ==========`);
       for (const course of courses) {
         if (state.stopped || state.manualPause || revision !== state.revision) return;

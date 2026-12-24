@@ -39,7 +39,7 @@ window.showCourses=()=>{
       const kxh=kch==="${A}"?"02":"01";
       const row=body.insertRow();
       row.innerHTML='<td><input type="checkbox" name="kcId"></td><td>'+kch+'</td><td>'+kcm+'</td><td>'+kxh+' 班</td>';
-      row.querySelector("input").value=JSON.stringify({kch,kxh,kcm,bkskyl:1,skxq:1,skjc:1,cxjc:2,zcsm:"1-16周"});
+      row.querySelector("input").value=JSON.stringify({kch,kxh,kcm,bkskyl:window.seats ?? 1,skxq:1,skjc:1,cxjc:2,zcsm:"1-16周"});
     }
   }
   render(["${A}","${B}"]);
@@ -48,8 +48,9 @@ window.showCourses=()=>{
     queries.push(kch);
     const xhr={status:200}, req={url:"/query",data:{kch}};
     fire(d,"ajaxSend",xhr,req);
-    render([kch]);
-    fire(d,"ajaxSuccess",xhr,req,{});
+    const hidden=window.seats===0 && d.querySelector("label input").checked;
+    render(hidden ? [] : [kch]);
+    fire(d,"ajaxSuccess",xhr,req,{success:!hidden});
     fire(d,"ajaxComplete",xhr,req);
   };
   window.tijiao=()=>{
@@ -177,19 +178,28 @@ async function run(channel) {
     await screenshot("done");
     page.once("dialog", d => d.accept());
     await click("reset");
-    await page.evaluate(() => document.getElementById("yzm_area").style.display="block");
+    await page.evaluate(() => {
+      document.getElementById("yzm_area").style.display="block";
+      window.seats = 0;
+    });
+    const filter = frame.locator("label input");
+    await filter.check();
     await fill("#number", A);
     await fill("#section", "02");
     await click("add");
     await click("run");
+    await page.waitForFunction(() => queries.length === 4, null, { polling: 50 });
+    assert.equal(await filter.isChecked(), false);
+    assert.deepEqual(await count(), [4,1]);
+    await page.evaluate(() => { window.seats = 1; });
     await state("等待验证码");
     menu = await popup();
     await menu.wait("等待验证码");
     await menu.close(true);
-    assert.deepEqual(await count(), [4,1]);
+    assert.deepEqual(await count(), [5,1]);
     await page.evaluate(() => { document.getElementById("submitCode").value="1234"; window.tijiao(); });
     await state("处理完成");
-    assert.deepEqual(await count(), [4,2]);
+    assert.deepEqual(await count(), [5,2]);
     page.once("dialog", d => d.accept());
     await click("reset");
     await page.evaluate(() => { window.hold = true; });

@@ -12,6 +12,7 @@ const submitted = s => s.submissions.map(item => item.selection[0]);
 test("重复课程号按指定课序号的输入顺序选，成功后删除同课备选并按序继续", async () => {
   const s = setup({
     targets: [A, "02", A, "01", A, "", B, ""],
+    availableOnly: true,
     list: k => [section(k), section(k, "02")]
   });
   await s.advance(3200);
@@ -172,7 +173,7 @@ test("刷新后继续待选队列，已选时段仍然生效", async () => {
 });
 
 test("提交之前上课时间发生变化，暂停且不提交", async () => {
-  const s = setup({ targets: [A, "", B, ""] });
+  const s = setup({ targets: [A, "", B, ""], availableOnly: true });
   await s.advance(2800);
   s.boxes()[0].value = JSON.stringify(at(A, 5));
   await s.advance(1000);

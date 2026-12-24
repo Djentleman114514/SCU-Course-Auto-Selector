@@ -8,6 +8,20 @@ function paused(s, count = 0) {
   assert.equal(s.saved()[0].kch, A);
 }
 
+test("只监控一个课程号时保持筛选关闭，满员继续等待，出现余量才提交", async () => {
+  let seats = 0;
+  const s = setup({ availableOnly: false, list: k => [section(k, "01", seats)] });
+  await s.advance(3500);
+  assert.equal(s.filter.checked, false);
+  assert.deepEqual(s.queries, [A]);
+  assert.equal(s.status().manualPause, false);
+  assert.equal(s.submissions.length, 0);
+  seats = 1;
+  await s.advance(8000);
+  assert.deepEqual(s.queries, [A, A]);
+  assert.deepEqual(s.submissions.map(sub => sub.selection), [[A + "_01"]]);
+});
+
 test("按指定课序号选择，成功后自动续选并跳过零余量班次", async () => {
   const s = setup({
     targets: [A, "02", B, ""],

@@ -3,6 +3,35 @@ const assert = require("node:assert/strict");
 const { A, B, setup, section } = require("./mock-page.cjs");
 const sidebar = options => setup({ sidebar: true, ...options });
 
+test("单独蹲守满员班次时每轮关闭余量筛选，退课后只提交指定班次", async () => {
+  let seats = 0;
+  const filters = [];
+  const s = sidebar({
+    availableOnly: true,
+    queryRequest(kch) {
+      filters.push(s.filter.checked);
+      return { url: "/query", data: { kch } };
+    },
+    list: k => [section(k, "01"), section(k, "02", seats, !seats)]
+  });
+  s.filter.innerText = "有余量的课程";
+  s.monitor.edit([{ kch: A, kxh: "02" }]);
+  s.monitor.resume();
+  await s.advance(3500);
+  assert.deepEqual(filters, [false]);
+  assert.equal(s.status().paused, false);
+  assert.deepEqual(s.saved(), [{ kch: A, kxh: "02" }]);
+  assert.equal(s.submissions.length, 0);
+
+  s.filter.checked = true;
+  seats = 1;
+  await s.advance(8000);
+  assert.deepEqual(filters, [false, false]);
+  assert.deepEqual(s.submissions.map(sub => sub.selection), [[A + "_02"]]);
+  s.respond(s.submissions[0]);
+  assert.deepEqual(s.saved(), []);
+});
+
 test("扩展编辑与恢复计划时不会自动查询，不向学校页面注册全局命令", async () => {
   const s = sidebar();
   assert.equal(s.win.reset, undefined);

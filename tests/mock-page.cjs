@@ -13,7 +13,7 @@ function section(kch, kxh = "01", bkskyl = 1, disabled = false) {
 function setup({
   targets = [A, ""], list = k => [section(k)], captcha = false,
   queryMode = "normal", queryRequest = k => ({ url: "/query", data: "kch=" + k }),
-  renderDelay = 0, submitInFrame = false, availableOnly = true, store = new Map(), sidebar = false
+  renderDelay = 0, submitInFrame = false, availableOnly = false, store = new Map(), sidebar = false
 } = {}) {
   const timers = new Map(), events = new Set();
   const queries = [], submissions = [], alerts = [];
